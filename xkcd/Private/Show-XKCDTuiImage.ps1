@@ -53,7 +53,11 @@ function Show-XKCDTuiImage {
     $DisplayColumns = Get-XKCDTerminalImageColumnCount -ImageBytes $ImageBytes -Width $Width -HighQuality:$HighQuality
     $Padding = [Math]::Max(0, [int][Math]::Floor(($Width - $DisplayColumns) / 2))
 
-    $FullCacheKey = if ($Cache -and $CacheKey) { "$CacheKey|$Protocol" }
+    # Kitty/iTerm2 renders are sized to $DisplayColumns, which can change with the console width (e.g. after
+    # Start-XKCD's window is resized), so that's part of their key too. Sixel renders don't depend on width.
+    $FullCacheKey = if ($Cache -and $CacheKey) {
+        if ($Protocol -in 'Kitty', 'iTerm2') { "$CacheKey|$Protocol|$DisplayColumns" } else { "$CacheKey|$Protocol" }
+    }
 
     # A hashtable (rather than a plain variable) purely so the OnLargeImageWarning closure's mutation of
     # .Shown is visible back here afterwards -- GetNewClosure() snapshots variable *bindings*, so a

@@ -18,6 +18,8 @@ function Start-XKCD {
         - L displays the latest comic.
         - Q or Escape exits back to your normal console.
 
+        Resizing the terminal window redraws the interface to fit, re-centering everything for the new width.
+
         The image is only rendered if your terminal supports the Sixel, Kitty, or iTerm2 inline image graphics
         protocol; otherwise you'll still see the rest and can keep browsing. As with Show-XKCD, each comic you
         view updates the local state file also used by Get-XKCD/Show-XKCD's -Next/-Previous and by Test-XKCD,
@@ -157,14 +159,6 @@ function Start-XKCD {
             (Invoke-RestMethod 'https://xkcd.com/info.0.json').num
         }
 
-        $Width = 80
-        try {
-            if ([Console]::WindowWidth -gt 0) { $Width = [Console]::WindowWidth }
-        }
-        catch {
-            Write-Verbose 'No console window available (e.g. output redirected), falling back to the default width'
-        }
-
         # Caches each comic's rendered terminal image for the rest of this session, so revisiting one (e.g.
         # via P/N) skips re-rendering it -- which for Sixel in particular can take a while. Backed by the same
         # module-scoped cache Show-XKCDImage uses for Show-XKCD/Show-XKCDExplanation (rather than a hashtable
@@ -191,6 +185,7 @@ function Start-XKCD {
         else { $Latest }
 
         $NeedsRedraw = $true
+        $NeedsResize = $false
         $BoundaryMessage = $null
         $ComicPromptMessageShown = $false
 
@@ -203,33 +198,47 @@ function Start-XKCD {
 
         try {
             while ($true) {
-                if ($NeedsRedraw) {
-                    $Comic = Get-XKCD -Num $Current -NoStateUpdate -Offline:$Offline -CachePath $CachePath
-                    if (-not $Comic) { return }
+                if ($NeedsRedraw -or $NeedsResize) {
+                    # Measured afresh on every redraw (not just once up front), so the frame always fits the
+                    # window as it is now -- whether it was resized while browsing or inside the admin console.
+                    $Width = Get-XKCDConsoleWidth
 
-                    $ImageBytes = if ($Offline) {
-                        Get-XKCDOfflineImageContent -Comic $Comic -Path $DownloadPath -WarningVariable ImageWarning -WarningAction SilentlyContinue
-                    }
-                    else {
-                        Get-XKCDComicImageContent -Comic $Comic -HighQuality:$HighQuality -WarningVariable ImageWarning -WarningAction SilentlyContinue
+                    if ($NeedsRedraw) {
+                        $Comic = Get-XKCD -Num $Current -NoStateUpdate -Offline:$Offline -CachePath $CachePath
+                        if (-not $Comic) { return }
+
+                        $ImageBytes = if ($Offline) {
+                            Get-XKCDOfflineImageContent -Comic $Comic -Path $DownloadPath -WarningVariable ImageWarning -WarningAction SilentlyContinue
+                        }
+                        else {
+                            Get-XKCDComicImageContent -Comic $Comic -HighQuality:$HighQuality -WarningVariable ImageWarning -WarningAction SilentlyContinue
+                        }
                     }
 
                     Show-XKCDTuiFrame -Comic $Comic -ImageBytes $ImageBytes -HighQuality:$HighQuality -Width $Width -Warning ($ImageWarning | Select-Object -Last 1) -Cache $ImageCache -Seasonal $SeasonalEmoji
 
-                    if ($PSCmdlet.ShouldProcess($StatePath, "Track comic #$Current as the one most recently viewed")) {
+                    # A resize only redraws the comic already on screen, so there's nothing new to record.
+                    if ($NeedsRedraw -and $PSCmdlet.ShouldProcess($StatePath, "Track comic #$Current as the one most recently viewed")) {
                         Update-XKCDLastReadState -Num $Current -StatePath $StatePath -Cmdlet $PSCmdlet
                     }
 
                     $NeedsRedraw = $false
+                    $NeedsResize = $false
                 }
                 elseif ($BoundaryMessage) {
                     Write-XKCDCenteredLine -InPlace -Width $Width -Text "$([char]27)[33m$BoundaryMessage$([char]27)[0m"
                 }
 
-                $Key = Read-XKCDConsoleKey
+                $Key = Read-XKCDConsoleKey -Width $Width
                 $MoveUpForPrompt = $ComicPromptMessageShown
                 $BoundaryMessage = $null
                 $ComicPromptMessageShown = $false
+
+                # No key means the window was resized while waiting: redraw the current comic to fit.
+                if ($null -eq $Key) {
+                    $NeedsResize = $true
+                    continue
+                }
 
                 if ($Key.KeyChar -eq '`') {
                     $Jump = Show-XKCDAdminConsole -CachePath $CachePath -Width $Width -Seasonal $SeasonalEmoji

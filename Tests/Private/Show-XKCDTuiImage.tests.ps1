@@ -93,6 +93,22 @@ Describe "Unit Tests PS$PSVersion" {
 
             $Output | Should -Match ',c=16;'
         }
+
+        It 'Caches renders at different column widths separately, so a resized console gets a correctly sized image' {
+            $Cache = @{}
+
+            # Width 100 -> 40 columns; width 20 -> 16 columns.
+            $Wide = Get-XKCDCapturedOutput {
+                & $ModuleObj { Param($ImageBytes, $Cache) Show-XKCDTuiImage -ImageBytes $ImageBytes -Width 100 -Cache $Cache -CacheKey '1786|False' } $ImageBytes $Cache
+            }
+            $Narrow = Get-XKCDCapturedOutput {
+                & $ModuleObj { Param($ImageBytes, $Cache) Show-XKCDTuiImage -ImageBytes $ImageBytes -Width 20 -Cache $Cache -CacheKey '1786|False' } $ImageBytes $Cache
+            }
+
+            $Wide | Should -Match ',c=40;'
+            $Narrow | Should -Match ',c=16;'
+            $Cache.Keys | Sort-Object | Should -Be @('1786|False|Kitty|16', '1786|False|Kitty|40')
+        }
     }
 
     Context 'Show-XKCDTuiImage iTerm2 Centering Tests' {

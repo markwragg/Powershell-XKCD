@@ -431,6 +431,10 @@ Describe "Integration Tests PS$PSVersion" -tag 'Integration' {
 
             Mock -ModuleName $Module Read-XKCDConsoleKey { $script:XKCDTestKeyQueue.Dequeue() }
 
+            # The admin console refreshes the cache on entry -- mocked so these tests don't make (slow) real
+            # network calls, or rewrite the test cache with the real archive.
+            Mock -ModuleName $Module Update-XKCDCache {}
+
             # Not a named ConsoleKey the existing New-XKCDTestKey helper can produce (its KeyChar is always
             # [char]0) -- backtick's ConsoleKey is Oem3 on a US keyboard, so it's built directly here instead.
             function New-XKCDBacktickKey {
@@ -552,6 +556,92 @@ Describe "Integration Tests PS$PSVersion" -tag 'Integration' {
             } | Out-Null
 
             $StatePath | Should -Not -Exist
+        }
+    }
+
+    Context 'Window Resize Tests' {
+
+        BeforeAll {
+            $CachePath = Join-Path $TestDrive 'start-xkcd-resize-cache.json'
+            @(
+                [pscustomobject]@{ num = 1; title = 'Comic 1'; img = 'https://imgs.xkcd.com/comics/comic1.jpg'; alt = 'Alt 1'; year = '2006'; month = '1'; day = '1' }
+                [pscustomobject]@{ num = 2; title = 'Comic 2'; img = 'https://imgs.xkcd.com/comics/comic2.png'; alt = 'Alt 2'; year = '2006'; month = '1'; day = '2' }
+            ) | ConvertTo-Json | Out-File $CachePath
+
+            $DownloadPath = Join-Path $TestDrive 'start-xkcd-resize-downloads'
+            New-Item -ItemType Directory -Path $DownloadPath -Force | Out-Null
+
+            # Read-XKCDConsoleKey returns $null (rather than a key) when the window is resized while it waits,
+            # so these tests queue $null entries alongside real keys to simulate that.
+            Mock -ModuleName $Module Read-XKCDConsoleKey { $script:XKCDTestInputQueue.Dequeue() }
+        }
+
+        BeforeEach {
+            $script:XKCDTestWidth = 100
+            Mock -ModuleName $Module Get-XKCDConsoleWidth { $script:XKCDTestWidth }
+
+            $Frames = [System.Collections.Generic.List[object]]::new()
+            Mock -ModuleName $Module Show-XKCDTuiFrame { $Frames.Add([pscustomobject]@{ Num = $Comic.num; Width = $Width }) }
+        }
+
+        It 'Redraws the current comic at the new width when the window is resized' {
+            # Simulates the window being widened to 140 columns just before the resize is reported.
+            Mock -ModuleName $Module Read-XKCDConsoleKey {
+                if ($script:XKCDTestInputQueue.Count -eq 2) { $script:XKCDTestWidth = 140 }
+                $script:XKCDTestInputQueue.Dequeue()
+            }
+            $script:XKCDTestInputQueue = [System.Collections.Generic.Queue[object]]::new()
+            $script:XKCDTestInputQueue.Enqueue($null)
+            $script:XKCDTestInputQueue.Enqueue((New-XKCDTestKey 'Escape'))
+
+            Get-XKCDCapturedOutput {
+                Start-XKCD -Number 1 -Offline -CachePath $CachePath -DownloadPath $DownloadPath -WarningAction SilentlyContinue
+            } | Out-Null
+
+            $Frames.Num | Should -Be @(1, 1)
+            $Frames.Width | Should -Be @(100, 140)
+        }
+
+        It 'Passes the width it last drew at to Read-XKCDConsoleKey, so it can detect a resize' {
+            $script:XKCDTestInputQueue = [System.Collections.Generic.Queue[object]]::new()
+            $script:XKCDTestInputQueue.Enqueue((New-XKCDTestKey 'Escape'))
+
+            Get-XKCDCapturedOutput {
+                Start-XKCD -Number 1 -Offline -CachePath $CachePath -DownloadPath $DownloadPath -WarningAction SilentlyContinue
+            } | Out-Null
+
+            Should -Invoke -CommandName Read-XKCDConsoleKey -ModuleName $Module -Times 1 -Exactly -ParameterFilter { $Width -eq 100 }
+        }
+
+        It 'Does not re-fetch the comic or update the state file when redrawing after a resize' {
+            Mock -ModuleName $Module Get-XKCDOfflineImageContent { $null }
+            Mock -ModuleName $Module Update-XKCDLastReadState { }
+
+            $script:XKCDTestInputQueue = [System.Collections.Generic.Queue[object]]::new()
+            $script:XKCDTestInputQueue.Enqueue($null)
+            $script:XKCDTestInputQueue.Enqueue($null)
+            $script:XKCDTestInputQueue.Enqueue((New-XKCDTestKey 'Escape'))
+
+            Get-XKCDCapturedOutput {
+                Start-XKCD -Number 1 -Offline -CachePath $CachePath -DownloadPath $DownloadPath -WarningAction SilentlyContinue
+            } | Out-Null
+
+            $Frames.Count | Should -Be 3
+            Should -Invoke -CommandName Get-XKCDOfflineImageContent -ModuleName $Module -Times 1 -Exactly
+            Should -Invoke -CommandName Update-XKCDLastReadState -ModuleName $Module -Times 1 -Exactly
+        }
+
+        It 'Keeps navigating normally after a resize' {
+            $script:XKCDTestInputQueue = [System.Collections.Generic.Queue[object]]::new()
+            $script:XKCDTestInputQueue.Enqueue($null)
+            $script:XKCDTestInputQueue.Enqueue((New-XKCDTestKey 'RightArrow'))
+            $script:XKCDTestInputQueue.Enqueue((New-XKCDTestKey 'Escape'))
+
+            Get-XKCDCapturedOutput {
+                Start-XKCD -Number 1 -Offline -CachePath $CachePath -DownloadPath $DownloadPath -WarningAction SilentlyContinue
+            } | Out-Null
+
+            $Frames.Num | Should -Be @(1, 1, 2)
         }
     }
 }

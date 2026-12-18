@@ -1,5 +1,10 @@
 # Change Log
 
+## !Deploy
+
+* `Start-XKCD` now redraws to fit when the terminal window is resized, re-centering the banner, controls, image, and alt text for the new width (once the window stops changing size, so dragging an edge redraws just once when you let go). The secret admin console does the same, replaying the session so far around a re-centered banner without losing anything you'd half-typed at the prompt -- and its prompt now supports Up/Down to recall earlier commands and Escape to clear the line.
+* Kitty/iTerm2 renders in the shared session image cache are now keyed by the column width they were rendered at, so a comic revisited after a resize is re-rendered at the right size instead of reusing one sized for the old width.
+
 ## [1.12.9] - 2026-11-12
 
 * `Start-XKCD` easter egg improvements.

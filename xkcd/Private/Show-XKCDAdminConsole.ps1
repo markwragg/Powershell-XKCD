@@ -17,6 +17,8 @@ function Show-XKCDAdminConsole {
 
         # The console width to center the banner within, same as Start-XKCD's main view (Show-XKCDTuiFrame).
         # Defaults to 80 if not specified, e.g. when calling this function directly outside of Start-XKCD.
+        # Re-measured whenever the console window is resized while the admin console is open, at which point
+        # the banner is re-centered and the session so far is redrawn to fit.
         [int]
         $Width = 80,
 
@@ -33,24 +35,40 @@ function Show-XKCDAdminConsole {
     $Reset = "$esc[0m"
     $NewLine = [Environment]::NewLine
 
-    try {
-        [Console]::Clear()
-    }
-    catch {
-        Write-Verbose 'Unable to clear the console (e.g. output redirected); continuing without clearing.'
-    }
-
     $BannerParams = if ($PSBoundParameters.ContainsKey('Seasonal')) { @{ Seasonal = $Seasonal } } else { @{} }
     $Banner = Get-XKCDBanner @BannerParams
-    Write-XKCDCenteredLine -Width $Width
-    foreach ($BannerLine in $Banner.Lines) {
-        Write-XKCDCenteredLine -Width $Width -Text "${Green}$BannerLine${Reset}"
-    }
-    Write-XKCDCenteredLine -Width $Width -Text "${esc}[2m$($Banner.Tagline)${Reset}"
-    [Console]::Out.Write($NewLine)
 
-    [Console]::Out.Write("${Green}Connecting to the xkcd mainframe...${Reset}$NewLine")
-    [Console]::Out.Write("${Green}Updating local comic cache...${Reset}$NewLine")
+    # Everything written below the banner, so the whole session can be replayed after the window is resized:
+    # the screen is cleared and the banner re-centered for the new width, then this is written back out as-is.
+    $Transcript = [System.Text.StringBuilder]::new()
+
+    $WriteTranscript = {
+        Param([string]$Text)
+        [Console]::Out.Write($Text)
+        [void]$Transcript.Append($Text)
+    }
+
+    $WriteScreen = {
+        try {
+            [Console]::Clear()
+        }
+        catch {
+            Write-Verbose 'Unable to clear the console (e.g. output redirected); continuing without clearing.'
+        }
+
+        Write-XKCDCenteredLine -Width $Width
+        foreach ($BannerLine in $Banner.Lines) {
+            Write-XKCDCenteredLine -Width $Width -Text "${Green}$BannerLine${Reset}"
+        }
+        Write-XKCDCenteredLine -Width $Width -Text "${esc}[2m$($Banner.Tagline)${Reset}"
+        [Console]::Out.Write($NewLine)
+        [Console]::Out.Write($Transcript.ToString())
+    }
+
+    & $WriteScreen
+
+    & $WriteTranscript "${Green}Connecting to the xkcd mainframe...${Reset}$NewLine"
+    & $WriteTranscript "${Green}Updating local comic cache...${Reset}$NewLine"
 
     # Refreshes the local cache with any new comics before browsing it, so the virtual filesystem reflects
     # what's actually on xkcd.com rather than however stale the cache happened to be. Swallowed on failure
@@ -62,36 +80,53 @@ function Show-XKCDAdminConsole {
         Write-Verbose 'Unable to refresh the comic cache (e.g. no network connectivity); continuing with the existing local cache.'
     }
 
-    [Console]::Out.Write("${Green}Access granted.${Reset}$NewLine")
-    [Console]::Out.Write($NewLine)
-    [Console]::Out.Write("You've found the secret XKCD admin console.$NewLine")
-    [Console]::Out.Write("The local comic archive is mounted at / -- browse it like a filesystem: /<year>/<month>/<num>.json$NewLine")
-    [Console]::Out.Write("Type 'help' for a list of commands, or 'exit' to return to the comic.$NewLine")
-    [Console]::Out.Write($NewLine)
+    & $WriteTranscript "${Green}Access granted.${Reset}$NewLine"
+    & $WriteTranscript $NewLine
+    & $WriteTranscript "You've found the secret XKCD admin console.$NewLine"
+    & $WriteTranscript "The local comic archive is mounted at / -- browse it like a filesystem: /<year>/<month>/<num>.json$NewLine"
+    & $WriteTranscript "Type 'help' for a list of commands, or 'exit' to return to the comic.$NewLine"
+    & $WriteTranscript $NewLine
 
     $Comic = @()
     try {
         $Comic = @(Get-XKCDOfflineComic -CachePath $CachePath -ErrorAction Stop)
     }
     catch {
-        [Console]::Out.Write("mount: ${CachePath}: No such file or directory$NewLine")
-        [Console]::Out.Write("(Run Update-XKCDCache first to create a local archive to browse.)$NewLine")
-        [Console]::Out.Write($NewLine)
+        & $WriteTranscript "mount: ${CachePath}: No such file or directory$NewLine"
+        & $WriteTranscript "(Run Update-XKCDCache first to create a local archive to browse.)$NewLine"
+        & $WriteTranscript $NewLine
     }
 
     $Path = @()
+    $History = [System.Collections.Generic.List[string]]::new()
 
     while ($true) {
         $PathDisplay = if ($Path.Count -eq 0) { '/' } else { '/' + ($Path -join '/') }
-        [Console]::Out.Write("${Green}root@xkcd${Reset}:${Blue}$PathDisplay${Reset}# ")
+        & $WriteTranscript "${Green}root@xkcd${Reset}:${Blue}$PathDisplay${Reset}# "
 
-        $Line = Read-XKCDConsoleLine
+        $Pending = ''
+        while ($true) {
+            $Line = Read-XKCDConsoleLine -Width $Width -Text $Pending -History $History.ToArray()
+
+            # The window was resized while typing: redraw everything to fit (the transcript already ends with
+            # this prompt), then carry on reading the same line from where the user left off.
+            if ($Line -is [pscustomobject] -and $Line.Resized) {
+                $Pending = $Line.Text
+                $Width = Get-XKCDConsoleWidth
+                & $WriteScreen
+                continue
+            }
+            break
+        }
         if ($null -eq $Line) { return $null }
+
+        [void]$Transcript.Append("$Line$NewLine")
+        if ($Line.Trim()) { $History.Add($Line) }
 
         $Result = Invoke-XKCDAdminCommand -Comic $Comic -Path $Path -Line $Line
 
         foreach ($OutputLine in $Result.Output) {
-            [Console]::Out.Write("$OutputLine$NewLine")
+            & $WriteTranscript "$OutputLine$NewLine"
         }
 
         $Path = $Result.Path

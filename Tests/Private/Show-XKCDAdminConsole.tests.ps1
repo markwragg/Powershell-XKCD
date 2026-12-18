@@ -18,6 +18,10 @@ Describe "Unit Tests PS$PSVersion" {
         # call itself, or its failure handling, is what's under test.
         Mock -ModuleName $Module Update-XKCDCache {}
 
+        # In October/December the banner flanks one line with a seasonal emoji, which widens it and shifts the
+        # column the centering tests below count from -- suppressed so they pass whatever month they run in.
+        Mock -ModuleName $Module Get-XKCDSeasonalEmoji { $null }
+
         # Show-XKCDAdminConsole returns a value (the comic number to jump to, or $null), which would
         # otherwise leak into Get-XKCDCapturedOutput's own return alongside the captured text -- piped to
         # Out-Null here so $Output stays a plain string wherever only the captured text is under test.
@@ -197,6 +201,56 @@ Describe "Unit Tests PS$PSVersion" {
             $Result = Invoke-XKCDTestAdminConsole -CachePath $CachePath
 
             $Result | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'Window Resize Tests' {
+
+        BeforeAll {
+            $CachePath = Join-Path $TestDrive 'resize-cache.json'
+            @(
+                [pscustomobject]@{ num = 1; title = 'Comic 1'; year = '2006'; month = '1'; day = '1' }
+                [pscustomobject]@{ num = 2; title = 'Comic 2'; year = '2006'; month = '1'; day = '2' }
+            ) | ConvertTo-Json | Out-File $CachePath
+        }
+
+        BeforeEach {
+            Mock -ModuleName $Module Get-XKCDConsoleWidth { 100 }
+
+            # Read-XKCDConsoleLine returns a Resized object (carrying whatever was typed so far) instead of a
+            # line when the window is resized mid-prompt -- simulated here partway through typing "cd 2006/01".
+            $LineQueue = [System.Collections.Generic.Queue[object]]::new()
+            $LineQueue.Enqueue('ls')
+            $LineQueue.Enqueue([pscustomobject]@{ Resized = $true; Text = 'cd 20' })
+            $LineQueue.Enqueue('cd 2006/01')
+            $LineQueue.Enqueue('exit')
+            Mock -ModuleName $Module Read-XKCDConsoleLine { $LineQueue.Dequeue() }
+
+            $Output = Get-XKCDCapturedAdminConsoleOutput -CachePath $CachePath -Width 80
+        }
+
+        It 'Re-centers the banner for the new width after a resize' {
+            # The raw banner line is 35 characters wide: 22 leading spaces at width 80, 32 at width 100.
+            $Output | Should -Match "(?m)^ {22}\S.*X88K"
+            $Output | Should -Match "(?m)^ {32}\S.*X88K"
+        }
+
+        It 'Replays the session so far (without refreshing the cache again) after a resize' {
+            ([regex]::Matches($Output, 'Access granted\.')).Count | Should -Be 2
+            ([regex]::Matches($Output, '1\.json|2006/')).Count | Should -BeGreaterThan 1
+            Should -Invoke Update-XKCDCache -ModuleName $Module -Times 1 -Exactly
+        }
+
+        It 'Carries on reading the same line, at the new width, from what had been typed before the resize' {
+            Should -Invoke Read-XKCDConsoleLine -ModuleName $Module -Times 1 -Exactly -ParameterFilter { $Text -eq 'cd 20' -and $Width -eq 100 }
+        }
+
+        It 'Passes previously entered commands as -History, for Up/Down recall' {
+            Should -Invoke Read-XKCDConsoleLine -ModuleName $Module -Times 1 -Exactly -ParameterFilter { ($History -join ',') -eq 'ls,cd 2006/01' }
+        }
+
+        It 'Still runs the line once it is entered after a resize' {
+            $Output | Should -Match 'root@xkcd.*?:.*?/2006/01.*?#'
         }
     }
 }

@@ -45,7 +45,14 @@ function Show-XKCDImage {
         return
     }
 
-    $FullCacheKey = if ($CacheKey) { "$CacheKey|$protocol" }
+    # Kitty/iTerm2 renders are sized to a column count that depends on the console width, so that's part of
+    # their key too (matching Show-XKCDTuiImage's, so the two keep sharing renders). Sixel's doesn't.
+    $Columns = if ($protocol -in 'Kitty', 'iTerm2') {
+        Get-XKCDTerminalImageColumnCount -ImageBytes $ImageBytes -Width $Width -HighQuality:$HighQuality
+    }
+    $FullCacheKey = if ($CacheKey) {
+        if ($Columns) { "$CacheKey|$protocol|$Columns" } else { "$CacheKey|$protocol" }
+    }
 
     if ($FullCacheKey) {
         if (-not $script:XKCDImageCache) { $script:XKCDImageCache = @{} }
@@ -63,8 +70,8 @@ function Show-XKCDImage {
             Protocol    = $protocol
             HighQuality = $HighQuality
         }
-        if ($protocol -in 'Kitty', 'iTerm2') {
-            $TerminalImageParams.Columns = Get-XKCDTerminalImageColumnCount -ImageBytes $ImageBytes -Width $Width -HighQuality:$HighQuality
+        if ($Columns) {
+            $TerminalImageParams.Columns = $Columns
         }
 
         $TerminalImage = ConvertTo-XKCDTerminalImage @TerminalImageParams
