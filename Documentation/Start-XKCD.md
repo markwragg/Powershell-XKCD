@@ -40,6 +40,8 @@ Shift+Left jumps back
 - L displays the latest comic.
 - Q or Escape exits back to your normal console.
 
+Resizing the terminal window redraws the interface to fit, re-centering everything for the new width.
+
 The image is only rendered if your terminal supports the Sixel, Kitty, or iTerm2 inline image graphics
 protocol; otherwise you'll still see the rest and can keep browsing.
 As with Show-XKCD, each comic you
